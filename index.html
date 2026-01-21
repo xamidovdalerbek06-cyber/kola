@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>SIGNAL LOSS - Calibrated Mobile</title>
+    <style>
+        body { margin: 0; padding: 0; overflow: hidden; background: #000; font-family: 'Courier New', monospace; user-select: none; touch-action: none; }
+        #canvas { display: block; width: 100vw; height: 100vh; }
+        #hud { position: absolute; top: 20px; left: 20px; color: #fff; pointer-events: none; z-index: 5; }
+        #battery-bar { width: 120px; height: 8px; background: #333; margin-top: 5px; border: 1px solid #555; }
+        #battery-fill { height: 100%; background: #0f0; width: 100%; transition: background 0.3s; }
+        #joy-base { 
+            position: absolute; bottom: 40px; left: 40px; 
+            width: 130px; height: 130px; background: rgba(255,255,255,0.05); 
+            border: 2px solid rgba(255,255,255,0.2); border-radius: 50%; 
+            touch-action: none; z-index: 10;
+        }
+        #joy-knob { 
+            position: absolute; top: 40px; left: 40px; 
+            width: 50px; height: 50px; background: rgba(255,255,255,0.3); 
+            border-radius: 50%; pointer-events: none;
+        }
+        .btn { 
+            position: absolute; width: 75px; height: 75px; 
+            background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.5); 
+            color: white; display: flex; align-items: center; justify-content: center; 
+            font-size: 11px; border-radius: 50%; z-index: 20; touch-action: none;
+        }
+        #btn-light { bottom: 135px; right: 35px; }
+        #btn-sprint { bottom: 40px; right: 35px; border-color: #f44; color: #f44; }
+        #start-screen {
+            position: absolute; width: 100%; height: 100%; background: #000;
+            color: white; display: flex; flex-direction: column; align-items: center; justify-content: center; z-index: 100;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="start-screen" onclick="begin()">
+        <h1 style="letter-spacing: 10px; color: #f00;">SIGNAL LOSS</h1>
+        <p>MOBILE REGEN_UNIT v1.2</p>
+        <div style="border: 2px solid #fff; padding: 20px; margin: 20px; border-radius: 10px;">[ TAP TO START ]</div>
+    </div>
+
+    <canvas id="canvas"></canvas>
+
+    <div id="hud">
+        TORCH POWER <span id="bat-status" style="font-size: 9px; margin-left: 5px;"></span>
+        <div id="battery-bar"><div id="battery-fill"></div></div>
+    </div>
+
+    <div id="joy-base"><div id="joy-knob"></div></div>
+    <div id="btn-light" class="btn">LIGHT</div>
+    <div id="btn-sprint" class="btn">RUN</div>
+
+    <script>
+        const canvas = document.getElementById("canvas");
+        const ctx = canvas.getContext("2d");
+
+        const worldMap = [
+            [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+            [1,0,0,0,0,0,1,0,0,0,0,0,0,0,1],
+            [1,0,2,0,0,0,3,0,0,0,0,2,0,0,1],
+            [1,0,0,0,0,0,1,0,0,0,0,0,0,0,1],
+            [1,1,1,3,1,1,1,0,0,2,0,0,0,0,1],
+            [1,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+            [1,1,1,1,1,1,1,1,3,1,1,1,1,1,1],
+            [1,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+            [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]
+        ];
+
+        let posX = 1.5, posY = 1.5, dirX = 1, dirY = 0, planeX = 0, planeY = 0.66, pitch = 0;
+        let battery = 100, flashlightOn = true, isRunning = false, isStarted = false;
+        
+        let moveVec = { x: 0, y: 0 }; 
+        let lookTouchId = null, lastLookX = 0, lastLookY = 0;
+        const DEADZONE = 10;
+        const JOY_RADIUS = 65;
+
+        function begin() {
+            document.getElementById("start-screen").style.display = "none";
+            isStarted = true;
+            resize();
+            loop();
+        }
+
+        const joyBase = document.getElementById("joy-base");
+        const joyKnob = document.getElementById("joy-knob");
+
+        function handleJoystick(e) {
+            e.preventDefault();
+            const touch = Array.from(e.touches).find(t => t.target === joyBase);
+            if (!touch) return;
+            const rect = joyBase.getBoundingClientRect();
+            const centerX = rect.left + rect.width / 2;
+            const centerY = rect.top + rect.height / 2;
+            let dx = touch.clientX - centerX;
+            let dy = touch.clientY - centerY;
+            let dist = Math.sqrt(dx*dx + dy*dy);
+            if (dist > DEADZONE) {
+                let mag = Math.min(dist, JOY_RADIUS);
+                let angle = Math.atan2(dy, dx);
+                moveVec.x = (Math.cos(angle) * mag) / JOY_RADIUS; 
+                moveVec.y = (Math.sin(angle) * mag) / JOY_RADIUS; 
+                joyKnob.style.transform = `translate(${moveVec.x * 40}px, ${moveVec.y * 40}px)`;
+            } else {
+                moveVec.x = 0; moveVec.y = 0;
+                joyKnob.style.transform = `translate(0,0)`;
+            }
+        }
+
+        joyBase.addEventListener("touchstart", handleJoystick);
+        joyBase.addEventListener("touchmove", handleJoystick);
+        joyBase.addEventListener("touchend", () => {
+            moveVec.x = 0; moveVec.y = 0;
+            joyKnob.style.transform = `translate(0,0)`;
+        });
+
+        // Touch Look (Yaw/Pitch) - Already verified as correct
+        window.addEventListener("touchstart", (e) => {
+            const touch = e.changedTouches[0];
+            if (touch.clientX > window.innerWidth / 3 && lookTouchId === null) {
+                lookTouchId = touch.identifier;
+                lastLookX = touch.clientX;
+                lastLookY = touch.clientY;
+            }
+        });
+
+        window.addEventListener("touchmove", (e) => {
+            const touch = Array.from(e.touches).find(t => t.identifier === lookTouchId);
+            if (!touch) return;
+            let dx = touch.clientX - lastLookX;
+            let rotSpeed = dx * 0.005; 
+            let oldDirX = dirX;
+            dirX = dirX * Math.cos(rotSpeed) - dirY * Math.sin(rotSpeed);
+            dirY = oldDirX * Math.sin(rotSpeed) + dirY * Math.cos(rotSpeed);
+            let oldPlaneX = planeX;
+            planeX = planeX * Math.cos(rotSpeed) - planeY * Math.sin(rotSpeed);
+            planeY = oldPlaneX * Math.sin(rotSpeed) + planeY * Math.cos(rotSpeed);
+            let dy = touch.clientY - lastLookY;
+            pitch -= dy * 1.5; 
+            pitch = Math.max(-400, Math.min(400, pitch)); 
+            lastLookX = touch.clientX;
+            lastLookY = touch.clientY;
+        });
+
+        window.addEventListener("touchend", (e) => {
+            if (Array.from(e.changedTouches).some(t => t.identifier === lookTouchId)) lookTouchId = null;
+        });
+
+        // Toggle Flashlight logic with regen safety
+        document.getElementById("btn-light").addEventListener("touchstart", (e) => {
+            e.preventDefault();
+            if (flashlightOn) {
+                flashlightOn = false;
+            } else {
+                // Cannot turn on if battery is critically low (safety thresh 15%)
+                if (battery > 15) flashlightOn = true;
+            }
+        });
+
+        document.getElementById("btn-sprint").addEventListener("touchstart", (e) => {
+            e.preventDefault();
+            isRunning = true;
+        });
+        document.getElementById("btn-sprint").addEventListener("touchend", () => isRunning = false);
+
+        // Interact Tap
+        window.addEventListener("touchstart", (e) => {
+            if (e.target.id === "canvas") {
+                let cx = Math.floor(posX + dirX * 0.8);
+                let cy = Math.floor(posY + dirY * 0.8);
+                if (worldMap[cx] && worldMap[cx][cy] === 3) worldMap[cx][cy] = 0;
+            }
+        });
+
+        function update() {
+            const speed = (isRunning ? 0.08 : 0.045);
+            
+            // CORRECTED LOCAL-SPACE MOVEMENT
+            let f = -moveVec.y; 
+            let s = moveVec.x; // s is positive for Right joystick drag
+
+            if (f !== 0 || s !== 0) {
+                // Strafe Right vector is (dirY, -dirX)
+                // Strafe Left vector is (-dirY, dirX)
+                // Multiplying 's' correctly now:
+                let moveX = (dirX * f + dirY * s) * speed;
+                let moveY = (dirY * f - dirX * s) * speed;
+
+                if (worldMap[Math.floor(posX + moveX)][Math.floor(posY)] === 0) posX += moveX;
+                if (worldMap[Math.floor(posX)][Math.floor(posY + moveY)] === 0) posY += moveY;
+            }
+
+            // BATTERY LOGIC (Drain vs Regen)
+            const batFill = document.getElementById("battery-fill");
+            const batStatus = document.getElementById("bat-status");
+
+            if (flashlightOn) {
+                battery -= 0.1; // Drain rate
+                if (battery <= 0) { 
+                    battery = 0; 
+                    flashlightOn = false; 
+                }
+                batFill.style.background = "#0f0";
+                batStatus.innerText = "";
+            } else {
+                if (battery < 100) battery += 0.035; // Regen rate
+                if (battery > 100) battery = 100;
+                
+                if (battery < 15) {
+                    batFill.style.background = "#f44";
+                    batStatus.innerText = "RECHARGING...";
+                    batStatus.style.color = "#f44";
+                } else {
+                    batFill.style.background = "#777";
+                    batStatus.innerText = "READY";
+                    batStatus.style.color = "#fff";
+                }
+            }
+            batFill.style.width = battery + "%";
+        }
+
+        function render() {
+            const w = canvas.width, h = canvas.height;
+            ctx.fillStyle = "#000"; ctx.fillRect(0, 0, w, h);
+
+            // AMBIENT VISIBILITY (Dim even when light is off)
+            ctx.fillStyle = "#050505"; ctx.fillRect(0, 0, w, h / 2 + pitch);
+            ctx.fillStyle = "#080808"; ctx.fillRect(0, h / 2 + pitch, w, h);
+
+            for (let x = 0; x < w; x += 2) { 
+                let cameraX = 2 * x / w - 1;
+                let rDirX = dirX + planeX * cameraX;
+                let rDirY = dirY + planeY * cameraX;
+                let mX = Math.floor(posX), mY = Math.floor(posY);
+                let dDX = Math.abs(1 / rDirX), dDY = Math.abs(1 / rDirY);
+                let sX, sY, sDX, sDY;
+
+                if (rDirX < 0) { sX = -1; sDX = (posX - mX) * dDX; }
+                else { sX = 1; sDX = (mX + 1.0 - posX) * dDX; }
+                if (rDirY < 0) { sY = -1; sDY = (posY - mY) * dDY; }
+                else { sY = 1; sDY = (mY + 1.0 - posY) * dDY; }
+
+                let hit = 0, side = 0;
+                while (hit === 0) {
+                    if (sDX < sDY) { sDX += dDX; mX += sX; side = 0; }
+                    else { sDY += dDY; mY += sY; side = 1; }
+                    if (worldMap[mX][mY] > 0) hit = 1;
+                }
+                let pDist = (side === 0) ? (sDX - dDX) : (sDY - dDY);
+
+                // LIGHTING CALCULATION
+                let brightness = 0.08; // Base Ambient Visibility
+                if (flashlightOn) {
+                    let focus = Math.abs(cameraX);
+                    if (focus < 0.45) {
+                        let torch = (1.0 - focus * 2.2) * (2 / pDist);
+                        brightness += Math.max(0, torch);
+                    }
+                }
+                if (side === 1) brightness *= 0.6;
+
+                let lH = Math.floor(h / pDist);
+                let dStart = -lH / 2 + h / 2 + pitch;
+                let color = [75, 75, 80];
+                if (worldMap[mX][mY] === 2) color = [110, 20, 20];
+                if (worldMap[mX][mY] === 3) color = [100, 90, 50];
+
+                ctx.fillStyle = `rgb(${color[0]*brightness},${color[1]*brightness},${color[2]*brightness})`;
+                ctx.fillRect(x, dStart, 2, lH);
+            }
+        }
+
+        function loop() {
+            if (isStarted) { update(); render(); }
+            requestAnimationFrame(loop);
+        }
+
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+        window.addEventListener("resize", resize);
+    </script>
+</body>
+</html>
